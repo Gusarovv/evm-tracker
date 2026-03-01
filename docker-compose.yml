@@ -1,0 +1,80 @@
+name: evm-tracker
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    env_file:
+      - .env.docker
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      anvil:
+        condition: service_started
+    ports:
+      - '3000:3000'
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: evm_tracker
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d evm_tracker']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis_data:/data
+
+  anvil:
+    image: ghcr.io/foundry-rs/foundry:latest
+    environment:
+      ANVIL_IP_ADDR: 0.0.0.0
+    command:
+      - anvil --chain-id 31337
+    ports:
+      - '8545:8545'
+
+  anvil-miner:
+    image: ghcr.io/foundry-rs/foundry:latest
+    depends_on:
+      anvil:
+        condition: service_started
+    environment:
+      FOUNDRY_DISABLE_NIGHTLY_WARNING: '1'
+      ANVIL_MINE_INTERVAL_SEC: '15'
+    command:
+      - >
+        trap 'echo "anvil-miner stopped"; exit 0' TERM INT;
+        interval="$${ANVIL_MINE_INTERVAL_SEC:-15}";
+        echo "anvil-miner started, interval=$${interval}s";
+        until cast block-number --rpc-url http://anvil:8545 >/dev/null 2>&1; do sleep 1; done;
+        while true; do
+          cast rpc --rpc-url http://anvil:8545 evm_mine >/dev/null 2>&1 || true;
+          sleep "$${interval}";
+        done
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:

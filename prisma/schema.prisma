@@ -1,0 +1,91 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// Перечень поддерживаемых EVM-сетей
+enum Network {
+  ethereum
+  polygon
+  bsc
+  arbitrum
+  optimism
+  avalanche
+  base
+}
+
+// Статусы отслеживания транзакции
+enum TxStatus {
+  PENDING
+  CONFIRMED
+  FINALIZED_SUCCESS
+  FINALIZED_REVERTED
+  FINALIZED_NOT_FOUND
+}
+
+// Типы outbox-задач
+enum OutboxJobType {
+  TX_CHECK
+}
+
+// Основная таблица отслеживаемых транзакций
+model Transaction {
+  id        String   @id @default(uuid()) @db.Uuid
+  txHash    String   @map("tx_hash") @db.VarChar(66)
+  network   Network
+  status    TxStatus @default(PENDING)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // Диагностика: время первого и последнего обнаружения receipt
+  firstSeenAt DateTime? @map("first_seen_at")
+  lastSeenAt  DateTime? @map("last_seen_at")
+  finalizedAt DateTime? @map("finalized_at")
+
+  // Данные из receipt
+  receiptBlockNumber BigInt? @map("receipt_block_number")
+  receiptBlockHash   String? @map("receipt_block_hash") @db.VarChar(66)
+  receiptTxIndex     Int?    @map("receipt_tx_index")
+  receiptStatus      Int?    @map("receipt_status")
+
+  // Счетчики реоргов и ошибок RPC
+  reorgCount         Int       @default(0) @map("reorg_count")
+  rpcErrorCount      Int       @default(0) @map("rpc_error_count")
+  lastRpcErrorAt     DateTime? @map("last_rpc_error_at")
+  lastRpcErrorCode   String?   @map("last_rpc_error_code") @db.VarChar(64)
+  lastRpcErrorMessage String?  @map("last_rpc_error_message") @db.VarChar(512)
+
+  // Время следующей проверки (для инспекции и fallback-планировщика)
+  nextCheckAt DateTime? @map("next_check_at")
+
+  outboxJobs OutboxJob[]
+
+  @@unique([network, txHash])
+  @@index([status, updatedAt])
+  @@index([nextCheckAt])
+  @@index([network, status])
+  @@map("transactions")
+}
+
+// Transactional outbox для атомарного планирования задач в Bull
+model OutboxJob {
+  id            String       @id @default(uuid()) @db.Uuid
+  type          OutboxJobType
+  transactionId String       @map("transaction_id") @db.Uuid
+  runAt         DateTime     @map("run_at")
+  payload       Json?
+  processedAt   DateTime?    @map("processed_at")
+  attempts      Int          @default(0)
+  lastError     String?      @map("last_error") @db.VarChar(1024)
+  createdAt     DateTime     @default(now()) @map("created_at")
+
+  transaction Transaction @relation(fields: [transactionId], references: [id])
+
+  @@unique([transactionId, runAt, type])
+  @@index([processedAt, runAt])
+  @@map("outbox_jobs")
+}

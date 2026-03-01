@@ -1,0 +1,10 @@
+.git
+.github
+node_modules
+dist
+generated
+.env
+*.log
+app-test.log
+app-test.err.log
+coverage
